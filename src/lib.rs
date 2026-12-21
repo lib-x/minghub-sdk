@@ -31,6 +31,8 @@ pub enum Error {
     Permission,
     #[error("tunnel failed")]
     Fault,
+    #[error("multiple devices match the requested Magic DNS name")]
+    AmbiguousName,
     #[error("timed out waiting for ming-cli")]
     Timeout,
 }
@@ -134,12 +136,30 @@ pub enum Approval {
     Approved,
     Revoked,
     Deleted,
+    Paused,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct DeviceStatus {
     pub status: Approval,
     pub ipv4: Option<Ipv4Addr>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MagicDnsMode {
+    Inherit,
+    Enabled,
+    Disabled,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MagicDns {
+    pub mode: MagicDnsMode,
+    pub enabled: bool,
+    pub hostname: String,
+    pub domain: String,
+    pub name: Option<String>,
 }
 
 pub struct Tunnel {
@@ -191,17 +211,50 @@ impl Tunnel {
         )
     }
 
-    pub async fn status(&self) -> Result<DeviceStatus, Error> {
+    fn device_url(&self) -> Result<Url, Error> {
         let mut url = hub_url(&self.credentials.base)?;
         url.path_segments_mut()
             .map_err(|_| Error::InvalidHub)?
             .push(&self.id().to_string());
+        Ok(url)
+    }
+
+    pub async fn status(&self) -> Result<DeviceStatus, Error> {
         send(
             self.http
-                .get(url)
+                .get(self.device_url()?)
                 .bearer_auth(&self.credentials.device.token),
         )
         .await
+    }
+
+    async fn dns_request(&self, change: Option<serde_json::Value>) -> Result<MagicDns, Error> {
+        let mut url = self.device_url()?;
+        url.path_segments_mut()
+            .map_err(|_| Error::InvalidHub)?
+            .push("magic-dns");
+        let request = match change {
+            Some(body) => self.http.patch(url).json(&body),
+            None => self.http.get(url),
+        };
+        send(request.bearer_auth(&self.credentials.device.token)).await
+    }
+
+    pub async fn magic_dns(&self) -> Result<MagicDns, Error> {
+        self.dns_request(None).await
+    }
+
+    pub async fn set_magic_dns(&self, mode: MagicDnsMode) -> Result<MagicDns, Error> {
+        self.dns_request(Some(serde_json::json!({"action":"set_mode", "mode":mode})))
+            .await
+    }
+
+    pub async fn set_magic_dns_hostname(&self, hostname: Option<&str>) -> Result<MagicDns, Error> {
+        let body = match hostname {
+            Some(label) => serde_json::json!({"action":"set_hostname", "hostname":label}),
+            None => serde_json::json!({"action":"reset_hostname"}),
+        };
+        self.dns_request(Some(body)).await
     }
 
     pub async fn connect(&self, executable: impl AsRef<Path>) -> Result<Connection, Error> {
@@ -244,6 +297,44 @@ pub struct Interface {
     pub rx: u64,
     pub tx: u64,
     pub routes: Vec<Peer>,
+    #[serde(rename = "magicDnsName", alias = "magic_dns_name")]
+    pub magic_dns_name: Option<String>,
+    #[serde(rename = "magicDnsDomain", alias = "magic_dns_domain")]
+    pub magic_dns_domain: Option<String>,
+}
+
+impl Interface {
+    pub fn resolve_magic_dns(&self, name: &str) -> Result<Option<Ipv4Addr>, Error> {
+        let Some(domain) = self
+            .magic_dns_domain
+            .as_deref()
+            .filter(|domain| !domain.is_empty() && self.running)
+        else {
+            return Ok(None);
+        };
+        let name = name.strip_suffix('.').unwrap_or(name);
+        let mut addresses = std::collections::BTreeSet::new();
+        let mut add = |candidate: &str, ip: Option<&str>| {
+            if name.eq_ignore_ascii_case(candidate)
+                && let Some(address) =
+                    ip.and_then(|value| value.split('/').next()?.parse::<Ipv4Addr>().ok())
+            {
+                addresses.insert(address);
+            }
+        };
+        if let Some(own) = &self.magic_dns_name {
+            add(own, self.ip.as_deref());
+        }
+        for peer in &self.routes {
+            if !peer.host.is_empty() {
+                add(&format!("{}.{domain}", peer.host), peer.ip.as_deref());
+            }
+        }
+        if addresses.len() > 1 {
+            return Err(Error::AmbiguousName);
+        }
+        Ok(addresses.pop_first())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -282,6 +373,22 @@ impl Connection {
 
     pub async fn status(&mut self) -> Result<Snapshot, Error> {
         self.exchange("null").await
+    }
+
+    pub async fn interface(&mut self) -> Result<Option<Interface>, Error> {
+        Ok(self
+            .status()
+            .await?
+            .rows
+            .into_iter()
+            .find(|row| row.id == self.id))
+    }
+
+    pub async fn resolve_magic_dns(&mut self, name: &str) -> Result<Option<Ipv4Addr>, Error> {
+        match self.interface().await? {
+            Some(interface) => interface.resolve_magic_dns(name),
+            None => Ok(None),
+        }
     }
 
     pub async fn wait_for_ip(&mut self, limit: Duration) -> Result<Ipv4Addr, Error> {
@@ -323,6 +430,35 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lookup_respects_domain_and_ambiguous_peers() {
+        let mut row: Interface = serde_json::from_value(serde_json::json!({
+            "id":Uuid::nil(), "running":true, "ip":"10.0.0.2/24", "rx":0,"tx":0,
+            "magicDnsName":"runner.home.arpa", "magicDnsDomain":"home.arpa",
+            "routes":[{"host":"nas","ip":"10.0.0.3/24","direct":true}]
+        }))
+        .unwrap();
+        assert_eq!(
+            row.resolve_magic_dns("NAS.home.arpa.").unwrap(),
+            Some(Ipv4Addr::new(10, 0, 0, 3))
+        );
+        assert_eq!(
+            row.resolve_magic_dns("runner.home.arpa").unwrap(),
+            Some(Ipv4Addr::new(10, 0, 0, 2))
+        );
+        assert_eq!(row.resolve_magic_dns("nas.et.net").unwrap(), None);
+        row.routes.push(Peer {
+            host: "NAS".into(),
+            ip: Some("10.0.0.4".into()),
+            direct: false,
+        });
+        assert!(matches!(
+            row.resolve_magic_dns("nas.home.arpa"),
+            Err(Error::AmbiguousName)
+        ));
+        row.magic_dns_domain = None;
+        assert_eq!(row.resolve_magic_dns("runner.home.arpa").unwrap(), None);
+    }
     #[test]
     fn requires_secure_origin_and_preserves_prefix() {
         assert!(hub_url("http://hub.example.org").is_err());

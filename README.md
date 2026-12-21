@@ -1,5 +1,9 @@
 # minghub-sdk
 
+**Requires MingHub Professional or Ultimate.** The crate is public. The Free
+edition does not provide API keys, SDK enrollment or SDK device access.
+Use MingHub 0.3.50+ and ming-cli 0.1.24+.
+
 Register one device on a MingHub network, check approval and start a local tunnel.
 The control plane uses HTTPS. The data plane requires a trusted `ming-cli` executable
 with the `sdk` command and the `ming-sdk/1` protocol. Older CLI releases do not work.
@@ -41,3 +45,31 @@ Revoking an API key stops new registrations; revoke enrolled devices separately.
 Requires a MingHub server exposing `POST /api/sdk/v1/tunnels` and
 `GET /api/sdk/v1/tunnels/{id}`. The SDK preserves deployment URL prefixes.
 Enable Tokio's `macros` and `rt-multi-thread` features to run the example.
+
+## Magic DNS
+
+For an approved device, `Tunnel::magic_dns()` returns the server policy.
+`Connection::interface()` reads the worker's current `magic_dns_domain` and
+`magic_dns_name`. Policy changes may briefly restart the tunnel. Professional
+uses `et.net`. Ultimate supports a network administrator's custom suffix.
+
+```no_run
+use minghub_sdk::{Connection, Error, MagicDnsMode, Tunnel};
+
+async fn configure(tunnel: &Tunnel, connection: &mut Connection) -> Result<(), Error> {
+    tunnel.set_magic_dns_hostname(Some("builder")).await?;
+    let dns = tunnel.set_magic_dns(MagicDnsMode::Enabled).await?;
+    let target = format!("nas.{}", dns.domain);
+    if let Some(ip) = connection.resolve_magic_dns(&target).await? {
+        println!("{target}: {ip}");
+    }
+    Ok(())
+}
+```
+
+Use `MagicDnsMode::Disabled` to turn DNS off or `MagicDnsMode::Inherit` to
+remove the device override. `set_magic_dns_hostname(None)` removes the name
+override. Pass a 1–32 character ASCII hostname label, not a full domain.
+`resolve_magic_dns` only searches the local interface and current peer routes.
+It returns `None` for a missing name or disabled DNS, rejects ambiguous matches,
+and never falls back to a public resolver. System DNS integration is separate.
