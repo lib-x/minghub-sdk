@@ -1,0 +1,22 @@
+[package]
+name = "minghub-sdk"
+version = "0.1.0"
+edition = "2024"
+description = "Async Rust client for MingHub enrollment and local Ming VPN tunnels"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lib-x/minghub-sdk"
+keywords = ["minghub", "vpn", "easytier", "tunnel"]
+categories = ["api-bindings", "network-programming"]
+include = ["src/**", "README.md", "Cargo.toml", "Cargo.lock", "examples/**"]
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["process", "time", "io-util"] }
+url = "2"
+uuid = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
