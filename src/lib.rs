@@ -78,6 +78,13 @@ async fn send<T: serde::de::DeserializeOwned>(
     Ok(response.json().await?)
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Network {
+    pub id: i32,
+    pub name: String,
+}
+
 pub struct Client {
     http: reqwest::Client,
     base: String,
@@ -94,14 +101,39 @@ impl Client {
         })
     }
 
+    /// Lists only networks that accept enrollments with this key (MingHub 0.3.51+).
+    pub async fn list_networks(&self) -> Result<Vec<Network>, Error> {
+        let url = hub_url(&self.base)?
+            .join("networks")
+            .map_err(|_| Error::InvalidHub)?;
+        send(self.http.get(url).bearer_auth(&self.key)).await
+    }
+
+    /// Enrolls with a key scoped to exactly one available network.
     pub async fn create_tunnel(&self, name: &str) -> Result<Tunnel, Error> {
-        let device = send(
+        self.enroll(None, name).await
+    }
+
+    /// Enrolls in a network returned by `list_networks` (MingHub 0.3.51+).
+    pub async fn create_tunnel_in(&self, network: i32, name: &str) -> Result<Tunnel, Error> {
+        self.enroll(Some(network), name).await
+    }
+
+    async fn enroll(&self, network: Option<i32>, name: &str) -> Result<Tunnel, Error> {
+        let mut body = serde_json::json!({"name":name});
+        if let Some(id) = network {
+            body["network"] = id.into();
+        }
+        let device: Device = send(
             self.http
                 .post(hub_url(&self.base)?)
                 .bearer_auth(&self.key)
-                .json(&serde_json::json!({"name":name})),
+                .json(&body),
         )
         .await?;
+        if network.is_some_and(|id| id != device.network) {
+            return Err(Error::InvalidDevice);
+        }
         Tunnel::from_parts(
             self.http.clone(),
             Credentials {

@@ -5,8 +5,14 @@ use std::{env, time::Duration};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::new(&env::var("MING_HUB")?, env::var("MING_API_KEY")?)?;
     let label = env::var("MING_DNS_LABEL").ok();
+    let networks = client.list_networks().await?;
+    let network = match env::var("MING_NETWORK_ID") {
+        Ok(id) => id.parse()?,
+        Err(_) if networks.len() == 1 => networks[0].id,
+        Err(_) => return Err("Set MING_NETWORK_ID to an authorized network ID".into()),
+    };
     let tunnel = client
-        .create_tunnel(label.as_deref().unwrap_or("sdk-example"))
+        .create_tunnel_in(network, label.as_deref().unwrap_or("sdk-example"))
         .await?;
     println!("Device {}: {:?}", tunnel.id(), tunnel.status().await?);
     let restored = Tunnel::restore(&tunnel.export()?)?;

@@ -2,7 +2,7 @@
 
 **Requires MingHub Professional or Ultimate.** The crate is public. The Free
 edition does not provide API keys, SDK enrollment or SDK device access.
-Use MingHub 0.3.50+ and ming-cli 0.1.24+.
+Use MingHub 0.3.51+ and ming-cli 0.1.24+. Recreate pre-0.3.51 API keys after upgrading.
 
 Register one device on a MingHub network, check approval and start a local tunnel.
 The control plane uses HTTPS. The data plane requires a trusted `ming-cli` executable
@@ -16,7 +16,10 @@ use std::time::Duration;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::new("https://hub.example.org/", std::env::var("MING_API_KEY")?)?;
-    let tunnel = client.create_tunnel("build-runner").await?;
+    let selected: i32 = std::env::var("MING_NETWORK_ID")?.parse()?;
+    let networks = client.list_networks().await?;
+    let network = networks.iter().find(|net| net.id == selected).ok_or("Network unavailable")?;
+    let tunnel = client.create_tunnel_in(network.id, "build-runner").await?;
     let info = tunnel.status().await?;
     if info.status == Approval::Pending {
         println!("Approve device {} in MingHub", tunnel.id());
@@ -29,8 +32,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Create the API key in the network's **API Keys** tab. The administrator chooses
-manual or automatic approval. A key cannot register devices on other networks.
+Create a key in **API Keys**. The administrator selects networks and manual or
+automatic approval. `list_networks()` calls `GET /api/sdk/v1/networks` and returns
+only authorized networks with TUN enabled. `create_tunnel(name)` works with a
+single available network. For multiple networks specify the ID explicitly or
+the server returns HTTP 409. Changing scope does not revoke enrolled devices.
 Keep it on a trusted backend, not in a distributed application. Only device
 credentials are sent to the worker, via stdin. HTTP is allowed only on loopback.
 
