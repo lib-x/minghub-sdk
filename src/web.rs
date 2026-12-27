@@ -2,12 +2,15 @@ use super::*;
 use serde_json::json;
 use tokio::time::{Instant, timeout_at};
 
+const NEKO_TERMINAL: &str = "neko-terminal/v1";
+
 #[derive(Deserialize)]
 struct Challenge {
     device_code: Uuid,
     user_code: String,
     expires_in: u64,
     interval: u64,
+    service: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -15,7 +18,10 @@ struct Challenge {
 enum Poll {
     Pending,
     Denied,
-    Approved { device: ApprovedDevice },
+    Approved {
+        device: ApprovedDevice,
+        service: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -41,6 +47,18 @@ impl WebEnrollment {
     /// Request approval for one device. The user authenticates in a browser,
     /// never in the calling application. `base` must point to a trusted Hub.
     pub async fn start(base: &str, name: &str) -> Result<Self, Error> {
+        Self::request(base, name, None).await
+    }
+
+    /// Request a dedicated LightOS device with permission to advertise one
+    /// Neko Terminal service. This is a separate, explicit browser approval;
+    /// it does not authorize any terminal access. Never retry as a generic
+    /// enrollment if the Hub does not support this scope.
+    pub async fn start_neko_terminal(base: &str, name: &str) -> Result<Self, Error> {
+        Self::request(base, name, Some(NEKO_TERMINAL)).await
+    }
+
+    async fn request(base: &str, name: &str, service: Option<&str>) -> Result<Self, Error> {
         let url = hub_url(base)?;
         let name = name.trim();
         // The Hub displays this to an approver. Reject key-like strings,
@@ -58,13 +76,18 @@ impl WebEnrollment {
         }
         let http = http()?;
         let started = Instant::now();
+        let mut body = json!({"name":name});
+        if let Some(scope) = service {
+            body["service"] = json!(scope);
+        }
         let challenge: Challenge = send(
             http.post(url.join("device/start").map_err(|_| Error::InvalidHub)?)
-                .json(&json!({"name":name})),
+                .json(&body),
         )
         .await?;
         let mut parts = challenge.user_code.split('-');
-        if parts.next() != Some("SDK")
+        if challenge.service.as_deref() != service
+            || parts.next() != Some("SDK")
             || !(0..3).all(|_| {
                 parts.next().is_some_and(|part| {
                     part.len() == 4
@@ -137,8 +160,9 @@ impl WebEnrollment {
                 Ok(Poll::Denied) => return Err(Error::EnrollmentDenied),
                 Err(Error::Http(StatusCode::GONE)) => return Err(Error::EnrollmentExpired),
                 Err(err) => return Err(err),
-                Ok(Poll::Approved { device }) => {
-                    if device.status != Approval::Approved
+                Ok(Poll::Approved { device, service }) => {
+                    if service != self.challenge.service
+                        || device.status != Approval::Approved
                         || device.data.name != self.name
                         || device.data.id.is_nil()
                         || device.data.machine.is_nil()

@@ -12,6 +12,8 @@ use tokio::{
 use url::{Host, Url};
 use uuid::Uuid;
 
+mod terminal;
+pub use terminal::NekoTerminalLease;
 mod web;
 pub use web::WebEnrollment;
 
@@ -22,6 +24,8 @@ pub enum Error {
     InvalidHub,
     #[error("invalid device credentials or registration")]
     InvalidDevice,
+    #[error("invalid or expired Neko Terminal service lease")]
+    InvalidLease,
     #[error("invalid device enrollment challenge")]
     InvalidEnrollment,
     #[error("device enrollment was denied")]

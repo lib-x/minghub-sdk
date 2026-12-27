@@ -13,7 +13,7 @@ The CLI runs in the foreground with your permissions. Configure TUN access befor
 
 `WebEnrollment` is available in `minghub-sdk` 0.2.2 and later. It requires a
 MingHub server with the `/api/sdk/v1/device/` endpoints (not in 0.3.66 or older).
-Use `cargo add minghub-sdk@0.2.2` and pass a trusted Hub URL. The user signs in
+Use `cargo add minghub-sdk@0.2.3` and pass a trusted Hub URL. The user signs in
 **in their browser**, not in the application. A workspace owner or administrator
 checks the requesting device name and comparison code, then selects a TUN network.
 This grants one device slot, not console, API key or terminal access.
@@ -39,6 +39,33 @@ Store `Tunnel::export()` securely and use `Tunnel::restore()` on subsequent runs
 Run `cargo run --example web_connect` with `MING_HUB` set. If `MING_CLI` is set
 the example also connects, disconnects, restores the same device and reconnects.
 It keeps credentials in memory only; revoke the test device afterwards.
+
+### Neko Terminal discovery
+
+Requires **minghub-sdk 0.2.3+ and MingHub 0.3.68+**. SDK 0.2.2 and MingHub
+0.3.67 support ordinary Web enrollment but not discovery.
+`WebEnrollment::start_neko_terminal` requests separate permission to advertise
+one `neko-terminal/v1` listener. Verify the comparison code and the extra grant
+in the browser. Do not retry as an ordinary device if this request fails. An
+existing generic SDK device or API key cannot advertise a terminal.
+
+Only call `Tunnel::publish_neko_terminal(port)` for a ready listener bound to
+the approved device's TUN address and interface, with sharing enabled for a
+specific LightOS target. Use a port in 1024–65535. Renew the returned lease
+well before `expires_in()` reaches zero (maximum 24 seconds). On shutdown,
+stop accepting connections independently and call `withdraw()`; dropping the
+handle alone does not send a request. Expiry, revocation and a Hub restart
+can all remove the entry. The public lease ID identifies a publication, not a
+user or an access token. Discovery grants neither pairing nor shell access.
+
+```no_run
+use minghub_sdk::{Error, NekoTerminalLease, Tunnel};
+
+// The application owns the listener and separately authorizes each session.
+async fn advertise(tunnel: &Tunnel, bound_port: u16) -> Result<NekoTerminalLease<'_>, Error> {
+    tunnel.publish_neko_terminal(bound_port).await
+}
+```
 
 ## API keys for backend automation
 

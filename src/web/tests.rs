@@ -11,6 +11,9 @@ fn challenge() -> serde_json::Value {
 
 // Local HTTP responses with an explicit request budget; no live Hub or TUN.
 fn serve(responses: Vec<(u16, serde_json::Value)>) -> String {
+    serve_start(serde_json::json!({"name":"worker"}), responses)
+}
+fn serve_start(start: serde_json::Value, responses: Vec<(u16, serde_json::Value)>) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/prefix", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -43,7 +46,7 @@ fn serve(responses: Vec<(u16, serde_json::Value)>) -> String {
             assert_eq!(
                 input,
                 if index == 0 {
-                    serde_json::json!({"name":"worker"})
+                    start.clone()
                 } else {
                     serde_json::json!({"device_code":challenge()["device_code"]})
                 }
@@ -142,14 +145,18 @@ async fn never_forwards_or_retries_a_failed_claim() {
     }
 }
 
-#[tokio::test]
-async fn restores_only_approved_device_matching_request() {
-    use serde_json::json;
-    let approved = json!({"status":"approved", "device":{
+fn approved_device() -> serde_json::Value {
+    json!({"status":"approved", "device":{
         "id":"00000000-0000-4000-8000-000000000001", "machine":"00000000-0000-4000-8000-000000000002",
         "name":"worker", "network":3, "status":"approved", "token":"tmp_fixture",
         "endpoint":"tcp://localhost:22020", "ipv4":"10.77.1.2"
-    }});
+    }})
+}
+
+#[tokio::test]
+async fn restores_only_approved_device_matching_request() {
+    use serde_json::json;
+    let approved = approved_device();
     for (field, value) in [
         ("name", json!("other")),
         ("status", json!("pending")),
@@ -173,4 +180,51 @@ async fn restores_only_approved_device_matching_request() {
     assert_eq!(restored.id(), device.id());
     assert_eq!(restored.name(), "worker");
     assert_eq!(restored.network(), 3);
+}
+
+#[tokio::test]
+async fn explicit_terminal_scope_does_not_fall_back_to_generic_enrollment() {
+    let input = json!({"name":"worker","service":"neko-terminal/v1"});
+    // An older or incompatible service might silently ignore the request.
+    for reply in [None, Some("neko-terminal/v2")] {
+        let mut unsupported = challenge();
+        if let Some(scope) = reply {
+            unsupported["service"] = json!(scope);
+        }
+        let base = serve_start(input.clone(), vec![(200, unsupported)]);
+        assert!(matches!(
+            WebEnrollment::start_neko_terminal(&base, "worker").await,
+            Err(Error::InvalidEnrollment)
+        ));
+    }
+    let mut scoped = challenge();
+    scoped["service"] = input["service"].clone();
+    let base = serve(vec![(200, scoped.clone())]);
+    assert!(matches!(
+        WebEnrollment::start(&base, "worker").await,
+        Err(Error::InvalidEnrollment)
+    ));
+    let base = serve_start(input.clone(), vec![(200, scoped)]);
+    let request = WebEnrollment::start_neko_terminal(&base, "worker")
+        .await
+        .unwrap();
+    assert_eq!(request.verification_uri(), format!("{base}/?sdk={CODE}"));
+    let base = serve_start(input, vec![(422, json!({}))]);
+    assert!(matches!(
+        WebEnrollment::start_neko_terminal(&base, "worker").await,
+        Err(Error::Http(StatusCode::UNPROCESSABLE_ENTITY))
+    ));
+}
+
+#[tokio::test]
+async fn claimed_scope_must_match_approval_request() {
+    let input = json!({"name":"worker","service":"neko-terminal/v1"});
+    let mut scoped = challenge();
+    scoped["service"] = input["service"].clone();
+    let base = serve_start(input, vec![(200, scoped), (200, approved_device())]);
+    let mut request = WebEnrollment::start_neko_terminal(&base, "worker")
+        .await
+        .unwrap();
+    request.interval = Duration::from_millis(1);
+    assert!(matches!(request.wait().await, Err(Error::InvalidDevice)));
 }
