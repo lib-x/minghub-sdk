@@ -12,6 +12,9 @@ use tokio::{
 use url::{Host, Url};
 use uuid::Uuid;
 
+mod web;
+pub use web::WebEnrollment;
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -19,6 +22,12 @@ pub enum Error {
     InvalidHub,
     #[error("invalid device credentials or registration")]
     InvalidDevice,
+    #[error("invalid device enrollment challenge")]
+    InvalidEnrollment,
+    #[error("device enrollment was denied")]
+    EnrollmentDenied,
+    #[error("device enrollment has expired or was already claimed")]
+    EnrollmentExpired,
     #[error("MingHub returned HTTP {0}")]
     Http(StatusCode),
     #[error("MingHub request failed")]
